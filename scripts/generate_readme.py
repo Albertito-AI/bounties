@@ -68,8 +68,9 @@ def fetch_bounty_issues(local_titles):
             capture_output=True, text=True
         )
         if result.returncode != 0:
-            print(f"WARN: failed to query {repo}: {result.stderr.strip()}", file=sys.stderr)
-            continue
+            raise RuntimeError(
+                f"Failed to query {repo}; the existing bounty board was preserved."
+            )
         for item in json.loads(result.stdout):
             tier = "?"
             for label in item["labels"]:
@@ -90,7 +91,12 @@ def fetch_bounty_issues(local_titles):
                      "--json", "state", "-q", ".state"],
                     capture_output=True, text=True
                 )
-                pr_state = pr_result.stdout.strip() if pr_result.returncode == 0 else "UNKNOWN"
+                if pr_result.returncode != 0:
+                    raise RuntimeError(
+                        f"Failed to query {repo}#{pr_num}; "
+                        "the existing bounty board was preserved."
+                    )
+                pr_state = pr_result.stdout.strip()
                 open_prs.append({"number": pr_num, "url": pr_url, "state": pr_state})
             state = item.get("state", "OPEN")
             if state == "CLOSED" and any(pr["state"] == "MERGED" for pr in open_prs):
@@ -213,7 +219,11 @@ def render_readme(issues):
 def main():
     dry_run = "--dry-run" in sys.argv
     local_titles = load_local_titles()
-    issues = fetch_bounty_issues(local_titles)
+    try:
+        issues = fetch_bounty_issues(local_titles)
+    except RuntimeError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 1
     readme = render_readme(issues)
 
     if dry_run:
@@ -223,7 +233,8 @@ def main():
         with open(readme_path, "w") as f:
             f.write(readme)
         print(f"Wrote README.md ({len(issues)} issues from GitHub labels)", file=sys.stderr)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -10,3 +10,5 @@ SHORTLIST.md
 .DS_Store
 .tend/events
 .tend/hook_debug.log
+__pycache__/
+*.py[cod]
