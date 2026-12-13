@@ -1,0 +1,9 @@
+{
+  "project": "bounties",
+  "sources": [
+    "README.md",
+    "GUIDELINES.md",
+    "discourse_bounty_example.md"
+  ],
+  "sample_query": "bounty tier"
+}
