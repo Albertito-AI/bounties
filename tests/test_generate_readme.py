@@ -17,6 +17,47 @@ def response(stdout="", returncode=0):
 
 
 class BoardRefreshTests(unittest.TestCase):
+    def test_actions_missing_token_stops_before_queries_or_writes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            readme = Path(directory, "README.md")
+            readme.write_bytes(b"Verified board\n")
+            for supplied in ({}, {"GH_TOKEN": ""}, {"GH_TOKEN": "   "}):
+                env = {"GITHUB_ACTIONS": "true", **supplied}
+                with (
+                    self.subTest(supplied=supplied),
+                    patch.dict(board.os.environ, env, clear=True),
+                    patch.object(board, "ROOT_DIR", directory),
+                    patch.object(board.subprocess, "run") as run,
+                    contextlib.redirect_stderr(io.StringIO()) as errors,
+                ):
+                    self.assertEqual(board.main(), 1)
+                    run.assert_not_called()
+                    self.assertIn("GH_PAT", errors.getvalue())
+                    self.assertIn("GH_TOKEN", errors.getvalue())
+                    self.assertEqual(readme.read_bytes(), b"Verified board\n")
+
+    def test_configured_actions_and_local_gh_still_report_query_errors_safely(self):
+        for env in (
+            {"GITHUB_ACTIONS": "true", "GH_TOKEN": "test-marker"},
+            {"GITHUB_ACTIONS": "true", "GITHUB_TOKEN": "test-marker"},
+            {},
+        ):
+            with (
+                self.subTest(keys=list(env)),
+                patch.dict(board.os.environ, env, clear=True),
+                patch.object(board, "load_local_titles", return_value={}),
+                patch.object(board, "REPOS", ["owner/one"]),
+                patch.object(
+                    board.subprocess, "run",
+                    return_value=subprocess.CompletedProcess([], 1, "", "test-marker"),
+                ) as run,
+                contextlib.redirect_stderr(io.StringIO()) as errors,
+            ):
+                self.assertEqual(board.main(), 1)
+                run.assert_called_once()
+                self.assertIn("Failed to query owner/one", errors.getvalue())
+                self.assertNotIn("test-marker", errors.getvalue())
+
     def test_partial_repository_failure_does_not_return_incomplete_board(self):
         with patch.object(board, "REPOS", ["owner/one", "owner/two"]), patch.object(
             board.subprocess, "run", side_effect=[response("[]"), response(returncode=1)]
