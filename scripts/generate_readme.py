@@ -218,6 +218,17 @@ def render_readme(issues):
 
 def main():
     dry_run = "--dry-run" in sys.argv
+    # An unavailable Actions secret becomes an empty string. Local gh can
+    # still use its credential store, so only require a token on the runner.
+    if os.getenv("GITHUB_ACTIONS") == "true" and not (
+        os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN", "")
+    ).strip():
+        print(
+            "ERROR: GitHub CLI has no token in Actions. Check the GH_PAT secret "
+            "mapped to GH_TOKEN in Update Bounty Board. The existing board was preserved.",
+            file=sys.stderr,
+        )
+        return 1
     local_titles = load_local_titles()
     try:
         issues = fetch_bounty_issues(local_titles)
