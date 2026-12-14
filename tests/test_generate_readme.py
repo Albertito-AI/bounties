@@ -99,6 +99,44 @@ class BoardRefreshTests(unittest.TestCase):
                 readme.read_text(encoding="utf-8"), "Existing verified bounty board\n"
             )
 
+    def test_unsafe_refresh_preserves_existing_board(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, "README.md")
+            path.write_text("verified", encoding="utf-8")
+            for effect in (
+                subprocess.TimeoutExpired("gh", 30), [response("{")],
+                [response("[]")], [response(json.dumps([{}] * 1000))],
+            ):
+                with (
+                    self.subTest(failure=type(effect).__name__),
+                    patch.object(board, "ROOT_DIR", root),
+                    patch.object(board, "REPOS", ["owner/one"]),
+                    patch.object(board.sys, "argv", ["generate_readme.py"]),
+                    patch.object(board.subprocess, "run", side_effect=effect) as calls,
+                    patch.dict(board.os.environ, {}, clear=True),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    self.assertEqual(board.main(), 1)
+                    self.assertEqual(calls.call_args.kwargs["timeout"], 30)
+                    self.assertEqual(path.read_text(encoding="utf-8"), "verified")
+
+    def test_failed_replace_preserves_readme_and_removes_temporary_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, "README.md")
+            path.write_text("verified", encoding="utf-8")
+            with (
+                patch.object(board, "ROOT_DIR", root),
+                patch.object(board.sys, "argv", ["generate_readme.py"]),
+                patch.dict(board.os.environ, {}, clear=True),
+                patch.object(board, "fetch_bounty_issues", return_value=[{}]),
+                patch.object(board, "render_readme", return_value="replacement"),
+                patch.object(Path, "replace", side_effect=OSError),
+                self.assertRaises(OSError),
+            ):
+                board.main()
+            self.assertEqual(path.read_text(encoding="utf-8"), "verified")
+            self.assertEqual(list(Path(root).iterdir()), [path])
+
     def test_successful_query_uses_local_title_and_merged_status(self):
         issue = {
             "number": 42,

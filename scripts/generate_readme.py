@@ -12,6 +12,8 @@ Usage:
 """
 import subprocess, json, sys, os, re, yaml
 from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(SCRIPT_DIR)
@@ -64,14 +66,17 @@ def fetch_bounty_issues(local_titles):
         result = subprocess.run(
             ["gh", "issue", "list", "-R", repo, "--label", "bounty", "--state", "all",
              "--json", "number,title,labels,url,state,comments,closedByPullRequestsReferences",
-             "--limit", "100"],
-            capture_output=True, text=True
+             "--limit", "1000"],
+            capture_output=True, text=True, timeout=30
         )
         if result.returncode != 0:
             raise RuntimeError(
                 f"Failed to query {repo}; the existing bounty board was preserved."
             )
-        for item in json.loads(result.stdout):
+        items = json.loads(result.stdout)
+        if not isinstance(items, list) or len(items) >= 1000:
+            raise RuntimeError(f"Cannot confirm a complete issue list for {repo}.")
+        for item in items:
             tier = "?"
             for label in item["labels"]:
                 name = label["name"]
@@ -89,7 +94,7 @@ def fetch_bounty_issues(local_titles):
                 pr_result = subprocess.run(
                     ["gh", "pr", "view", str(pr_num), "-R", repo,
                      "--json", "state", "-q", ".state"],
-                    capture_output=True, text=True
+                    capture_output=True, text=True, timeout=30
                 )
                 if pr_result.returncode != 0:
                     raise RuntimeError(
@@ -97,8 +102,12 @@ def fetch_bounty_issues(local_titles):
                         "the existing bounty board was preserved."
                     )
                 pr_state = pr_result.stdout.strip()
+                if pr_state not in ("OPEN", "CLOSED", "MERGED"):
+                    raise RuntimeError(f"Unknown pull request state for {repo}#{pr_num}.")
                 open_prs.append({"number": pr_num, "url": pr_url, "state": pr_state})
-            state = item.get("state", "OPEN")
+            state = item.get("state")
+            if state not in ("OPEN", "CLOSED"):
+                raise RuntimeError(f"Missing or unknown issue state for {key}.")
             if state == "CLOSED" and any(pr["state"] == "MERGED" for pr in open_prs):
                 status = "Merged"
             elif any(pr["state"] == "OPEN" for pr in open_prs):
@@ -232,6 +241,9 @@ def main():
     local_titles = load_local_titles()
     try:
         issues = fetch_bounty_issues(local_titles)
+    except (subprocess.TimeoutExpired, json.JSONDecodeError):
+        print("ERROR: Timed out or received invalid JSON. Board unchanged.", file=sys.stderr)
+        return 1
     except RuntimeError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
@@ -240,9 +252,20 @@ def main():
     if dry_run:
         print(readme)
     else:
-        readme_path = os.path.join(ROOT_DIR, "README.md")
-        with open(readme_path, "w") as f:
-            f.write(readme)
+        target = Path(ROOT_DIR) / "README.md"
+        if not issues:
+            print("ERROR: Empty result. Review the board with --dry-run.", file=sys.stderr)
+            return 1
+        temporary = None
+        try:
+            with NamedTemporaryFile("w", dir=ROOT_DIR, encoding="utf-8", delete=False) as f:
+                temporary = Path(f.name)
+                f.write(readme)
+            temporary.chmod(0o644)
+            temporary.replace(target)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
         print(f"Wrote README.md ({len(issues)} issues from GitHub labels)", file=sys.stderr)
     return 0
 
