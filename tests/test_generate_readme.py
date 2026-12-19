@@ -85,6 +85,51 @@ class BoardRefreshTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "owner/one#43"):
                 board.fetch_bounty_issues({})
 
+    def test_fork_pr_cannot_borrow_the_same_number_from_the_issue_repo(self):
+        fork = "https://github.com/fork/one/pull/43"
+        issue = {
+            "number": 42, "title": "Example", "labels": [], "state": "CLOSED",
+            "url": "https://github.com/owner/one/issues/42",
+            "closedByPullRequestsReferences": [
+                {"number": 43, "url": fork},
+                {"number": 43, "url": "https://github.com/Owner/One/pull/43"},
+            ],
+        }
+        with patch.object(board, "REPOS", ["owner/one"]), patch.object(
+            board.subprocess, "run",
+            side_effect=[response(json.dumps([issue])), response("MERGED"), response("MERGED")],
+        ) as calls:
+            issues = board.fetch_bounty_issues({})
+        self.assertEqual(calls.call_count, 2)
+        self.assertEqual(calls.call_args.args[0][:6], ["gh", "pr", "view", "43", "-R", "owner/one"])
+        self.assertEqual([pr["state"] for pr in issues[0]["prs"]], ["UNKNOWN", "MERGED"])
+        self.assertEqual(issues[0]["status"], "Merged")
+        self.assertIn(f"[#43 (unknown)]({fork})", board.render_readme(issues))
+
+    def test_unverified_references_do_not_change_issue_status_or_trigger_lookups(self):
+        issue = {
+            "number": 42, "title": "Example", "labels": [], "state": "OPEN",
+            "url": "https://github.com/owner/one/issues/42",
+            "closedByPullRequestsReferences": [
+                {"number": 43, "url": "https://github.com/owner/two/pull/43"},
+                {"number": 43, "url": "https://github.com/owner/one/pull/44"},
+                {"number": 43, "url": "https://example.org/owner/one/pull/43"},
+                {"number": "43", "url": "https://github.com/owner/one/pull/43"},
+                None,
+            ],
+        }
+        with patch.object(board, "REPOS", ["owner/one"]), patch.object(
+            board.subprocess, "run", side_effect=[response(json.dumps([issue]))],
+        ) as calls:
+            issues = board.fetch_bounty_issues({})
+        calls.assert_called_once()
+        self.assertEqual(issues[0]["status"], "Open")
+        self.assertEqual([pr["state"] for pr in issues[0]["prs"]], ["UNKNOWN"] * 5)
+        rendered = board.render_readme(issues)
+        self.assertIn("PR state unknown", rendered)
+        self.assertNotIn("example.org", rendered)
+        self.assertNotIn("/one/pull/", rendered)
+
     def test_failed_refresh_leaves_existing_readme_untouched(self):
         with tempfile.TemporaryDirectory() as directory:
             readme = Path(directory, "README.md")
