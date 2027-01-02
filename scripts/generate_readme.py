@@ -88,9 +88,19 @@ def fetch_bounty_issues(local_titles):
             linked_prs = item.get("closedByPullRequestsReferences", []) or []
             open_prs = []
             for pr in linked_prs:
-                pr_num = pr["number"]
-                pr_url = pr["url"]
-                # Check PR state
+                # PR numbers are local to each repository, including forks.
+                pr_num = pr.get("number") if isinstance(pr, dict) else None
+                pr_url = pr.get("url") if isinstance(pr, dict) else None
+                match = re.fullmatch(
+                    r"https://github\.com/([A-Za-z0-9-]+/(?!\.{1,2}/)[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)",
+                    pr_url if isinstance(pr_url, str) else "",
+                )
+                if not match or type(pr_num) is not int or str(pr_num) != match[2]:
+                    open_prs.append({"number": None, "url": None, "state": "UNKNOWN"})
+                    continue
+                if match[1].lower() != repo.lower():
+                    open_prs.append({"number": pr_num, "url": pr_url, "state": "UNKNOWN"})
+                    continue
                 pr_result = subprocess.run(
                     ["gh", "pr", "view", str(pr_num), "-R", repo,
                      "--json", "state", "-q", ".state"],
@@ -185,6 +195,11 @@ def render_readme(issues):
         # Format PR links
         pr_parts = []
         for pr in i["prs"]:
+            if pr["state"] == "UNKNOWN":
+                pr_parts.append(
+                    f'[#{pr["number"]} (unknown)]({pr["url"]})' if pr["url"] else "PR state unknown"
+                )
+                continue
             icon = "\u2705" if pr["state"] == "MERGED" else "\U0001f7e1"
             pr_parts.append(f'[{icon} #{pr["number"]}]({pr["url"]})')
         pr_cell = " ".join(pr_parts) if pr_parts else "\u2014"
